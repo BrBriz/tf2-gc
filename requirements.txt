@@ -1,0 +1,2 @@
+steamio @ https://github.com/Gobot1234/steam.py/archive/b007a0bc6a18e5835a6b7289503d16ea82fbc966.zip
+betterproto==2.0.0b6
