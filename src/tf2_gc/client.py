@@ -12,7 +12,7 @@ from typing import Any, Self, TypeVar
 
 import betterproto
 from steam import TF2, Intents, NoCMsFound, Result
-from steam._const import IS_PROTO
+from steam._const import CLEAR_PROTO_BIT, IS_PROTO
 from steam.ext import tf2
 from steam.ext.tf2.enums import BackpackSortType, EMsg
 from steam.ext.tf2.protobufs import base, sdk, struct_messages, tf
@@ -52,6 +52,16 @@ class FulfillRequest(GCProtobufMessage, msg=EMsg.FulfillDynamicRecipeComponent):
 
 
 FulfillRequest._betterproto = betterproto.ProtoClassMetadata(FulfillRequest)
+
+
+class ApplyKitRequest(GCProtobufMessage, msg=EMsg.ApplyXifier):
+    __module__ = base.__name__
+
+    tool_item_id: int = betterproto.uint64_field(1)
+    subject_item_id: int = betterproto.uint64_field(2)
+
+
+ApplyKitRequest._betterproto = betterproto.ProtoClassMetadata(ApplyKitRequest)
 
 
 class FulfillResponse(GCMessage, msg=EMsg.FulfillDynamicRecipeComponentResponse):
@@ -152,8 +162,10 @@ class Client(tf2.Client):
             self.loaded.clear()  # new connection: the backpack has to be received again
 
     def _on_gc(self, msg) -> None:
-        if not IS_PROTO(msg.msgtype):
+        plain = not IS_PROTO(msg.msgtype)
+        if plain or CLEAR_PROTO_BIT(msg.msgtype) == EMsg.ApplyXifierResponse:  # steam.py cannot decode this reply
             log.debug("from GC: %d %s", msg.msgtype, msg.payload.hex(" "))
+        if plain:
             msg.payload = bytes(4) + msg.payload  # steam.py skips a message number that is not there
         return self._state.parse_gc_message(msg)
 
@@ -380,13 +392,39 @@ class Client(tf2.Client):
             made += await self.craft([item.id for item in group], rules.COMBINE[metal][1])
         return made
 
+    async def apply_kit(self, kit_id, weapon_id, *, allow_untradable=False, allow_valuable=False, timeout=30) -> int:
+        """Puts a killstreak kit on a weapon and uses the kit up. Returns the weapon's new ID.
+
+        Sends the request EXACTLY once. The game ignores the GC's reply, so success is read from the backpack:
+        a refusal by the GC is a TimeoutError as well.
+
+        Example return: 11000000032
+        """
+        kit, weapon = rules.check_kit(self.items, kit_id, weapon_id, allow_untradable, allow_valuable)
+        before = set(self.items)
+
+        async def applied() -> int:
+            while True:
+                # Until the GC has removed both the kit and the plain weapon, nothing is certain.
+                if kit.id not in self.items:
+                    changed = [self.items[weapon.id]] if weapon.id in self.items else [
+                        i for i in self.items.values() if i.id not in before and i.def_index == weapon.def_index]
+                    for item in changed:
+                        if rules.KILLSTREAK_TIER in rules.attrs(item):
+                            return item.id
+                await asyncio.sleep(0.1)
+
+        request = ApplyKitRequest(tool_item_id=kit.id, subject_item_id=weapon.id)
+        return await self._ask(request, EMsg.ApplyXifierResponse, timeout, applied)
+
     async def sort(self, by, timeout=30) -> None:
         """Sorts the backpack the way the game does (see SORTS). Any manual layout is lost."""
         if by not in SORTS:
             raise rules.RecipeError(f"can only sort by: {', '.join(SORTS)}")
         await self._ask(base.SortItems(sort_type=SORTS[by]), EMsg.BackpackSortFinished, timeout)
 
-    async def _ask(self, request, response, timeout) -> Any:
+    async def _ask(self, request, response, timeout, done=None) -> Any:
+        """Sends one request and returns the GC's `response`, or the result of `done()` if the reply says nothing."""
         async with self._gc_lock:
             if self._unanswered:  # the items may be gone, and a late reply would go to this request
                 raise rules.RecipeError("an earlier request got no reply: check the backpack, then call "
@@ -398,10 +436,12 @@ class Client(tf2.Client):
             if not self._playing or self.state != "in_game":  # also while steam.py is reconnecting
                 raise rules.RecipeError("not in TF2, nothing more was sent: call enter_game() first")
             self._unanswered.add(response)
-            reply = self._state.ws.gc_wait_for(emsg=response, app_id=request.APP_ID)
+            reply = done() if done else self._state.ws.gc_wait_for(emsg=response, app_id=request.APP_ID)
             try:
                 await self._state.ws.send_gc_message(request)
             except RAISED_EXCEPTIONS as error:  # it may or may not have left
+                if done:
+                    reply.close()
                 raise TimeoutError("the connection was lost while sending the request") from error
             result = await asyncio.wait_for(reply, timeout)
             self._unanswered.discard(response)

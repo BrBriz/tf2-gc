@@ -1,7 +1,7 @@
 # tf2-gc
 
 A Python library for the Team Fortress 2 Game Coordinator: crafting, metal smelting, backpack sorting,
-killstreak fabricators and trade offers, without launching the game.
+killstreak fabricators and kits, and trade offers, without launching the game.
 
 This project is unofficial and not affiliated with Valve.
 
@@ -43,6 +43,7 @@ Its methods are ordinary functions that you can call from any thread:
 tf = tf2_gc.login(session_file="steam.token")
 tf.metal.combine("refined", count=3)            # 9 reclaimed -> 3 refined
 tf.fabricator(fabricator_id).craft(weapon_id)
+tf.apply_kit(kit_id, weapon_id)                 # puts a killstreak kit on a weapon
 tf.trade.send(partner_id, give=[item_id], token=trade_url_token)   # needs identity_secret, see USAGE.md
 tf.close()
 ```
@@ -75,6 +76,7 @@ otherwise `tf2_gc.LoginRequired` is raised (always before `job` starts).
   and any quality other than Unique) need `allow_valuable=True`.
 - `client.smelt("refined" | "reclaimed", count)`: uses tradable metal only.
 - `client.sort("rarity" | "type" | "class" | "slot" | "date")`: the in-game sort; any manual layout is lost.
+- `client.apply_kit(kit_id, weapon_id)`: puts a killstreak kit on a weapon and returns the weapon's new ID.
 - `client.fulfill(...)`: puts parts into a killstreak fabricator; `tf2_gc.recipe.build_plan` makes the plan.
 
 If the GC or a check refuses, `tf2_gc.RecipeError` is raised. `TimeoutError` does not mean the items are safe:

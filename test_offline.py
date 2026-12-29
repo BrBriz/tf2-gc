@@ -67,6 +67,9 @@ def test_recipe():
 
 
 def test_guards():
+    number = lambda n: item(1, 574, attrs=[base.ItemAttribute(def_index=229, value_bytes=struct.pack("<I", n))])
+    assert not r.value_warnings(number(757530)) and not r.value_warnings(number(101))  # every crafted weapon has one
+    assert r.value_warnings(number(100)) == r.value_warnings(number(1)) == ["low craft number"]
     late, past = (base.ItemAttribute(def_index=211, value=int(time.time()) + d) for d in (3600, -3600))
     always = base.ItemAttribute(def_index=195, value_bytes=flt(1))
     assert r.tradable(item(1, 200, attrs=[past])) and not r.tradable(item(1, 200, attrs=[late, always]))
@@ -81,6 +84,69 @@ def test_guards():
         except r.RecipeError:
             continue
         raise AssertionError(bad)
+
+
+def test_kits():
+    target = lambda n, **kw: base.ItemAttribute(def_index=2012, **(kw or {"value_bytes": flt(n)}))
+    items = {i.id: i for i in (
+        item(1, 6527, attrs=[target(205)]), item(2, 6523, attrs=[target(0, value=205), tier(2),
+                                                                base.ItemAttribute(def_index=2014, value_bytes=flt(3))]),
+        item(3, 5726), item(4, 6527), item(5, 6527, flags=1, attrs=[target(205)]), item(6, 5749),
+        item(10, 205), item(11, 800), item(12, 200), item(13, 205, attrs=[tier(1)]), item(14, 205, flags=1),
+        item(15, 205, q=11), item(16, 35))}
+    for kit, weapon in (1, 10), (2, 10), (3, 10), (1, 11), (3, 11), (6, 16):  # 11: a variant of the same weapon
+        assert [i.id for i in r.check_kit(items, kit, weapon)] == [kit, weapon]
+    for kit, weapon, why in ((1, 12, "for weapon #205"), (4, 10, "for weapon"), (6, 10, "for weapon #35"), (1, 13, "already"),
+                             (10, 11, "no such"), (1, 99, "no such"), (5, 10, "5: not tradable"), (1, 14, "14: not tradable"),
+                             (1, 15, "Strange")):
+        try:
+            r.check_kit(items, kit, weapon)
+        except r.RecipeError as error:
+            assert why in str(error), error
+        else:
+            raise AssertionError((kit, weapon))
+    assert r.check_kit(items, 5, 14, allow_untradable=True) and r.check_kit(items, 1, 15, allow_valuable=True)
+    try:
+        r.check_kit(items, 1, 13, True, True)  # no flag replaces a killstreak
+    except r.RecipeError:
+        return
+    raise AssertionError
+
+
+async def test_apply_kit():
+    """Success is read from the backpack: with a new weapon ID, with the old one, and never from half of the changes."""
+    kit, plain = item(1, 5726), item(10, 205)
+    for made in (10, 50):
+        client = g.Client()
+        sent = []
+
+        class WS:
+            gc_listeners = []
+
+            async def send_gc_message(self, m):
+                sent.append(m)
+
+        client.ws = WS()
+        client.connected.set(), client.loaded.set()
+        client.items = {i.id: i for i in (kit, plain, item(11, 205, attrs=[tier(1)]))}  # 11: not the one we changed
+        await rejected(client.apply_kit(1, 11))
+        assert not sent
+        call = asyncio.create_task(client.apply_kit(1, 10))
+        await asyncio.sleep(0.05)
+        assert bytes(sent[0]).endswith(bytes.fromhex("0801100a")) and sent[0].MSG == 1082
+        receive(client._state, 1083, b"\0" * 8, proto=False)  # the reply alone proves nothing
+        client.items.pop(1)
+        await asyncio.sleep(0.25)
+        assert not call.done()
+        if made != 10:
+            client.items.pop(10)
+        client.items[made] = item(made, 205, attrs=[tier(1)])
+        assert await asyncio.wait_for(call, 5) == made and len(sent) == 1 and not client._unanswered
+
+        client.items = {1: kit, 10: plain}
+        await rejected(client.apply_kit(1, 10, timeout=0.01), TimeoutError)
+        await rejected(client.apply_kit(1, 10))  # not sent again until the backpack is checked
+        assert len(sent) == 2
 
 
 def test_wire():
@@ -267,6 +333,10 @@ class Steam(g.Client):
             raise ConnectionError
         if m.MSG == 1041:
             return receive(self._state, 1058, b"", proto=False)
+        if m.MSG == 1082:
+            self.server.pop(m.tool_item_id), self.server.pop(m.subject_item_id)
+            self.server[60] = item(60, 205, attrs=[tier(1)])
+            return receive_backpack(self._state, self.server.values())
         used = m.items if m.MSG == 1002 else [m.tool_item_id, *(c.subject_item_id for c in m.consumption_components)]
         for i in used:
             del self.server[i]  # KeyError: used twice
@@ -280,7 +350,7 @@ class Steam(g.Client):
         receive(self._state, 1003, struct.pack("<hIhQ", m.recipe, 0, 1, self.next_id), proto=False)
 
 
-BACKPACK = [FAB, item(10, 200, attrs=[tier(1)]), item(20, 5706), item(23, 5706),
+BACKPACK = [FAB, item(50, 5726), item(51, 205), item(10, 200, attrs=[tier(1)]), item(20, 5706), item(23, 5706),
             *(item(i, 5002) for i in range(100, 110)), *(item(i, 5001) for i in range(200, 206))]
 
 
@@ -314,6 +384,7 @@ def test_live():
             fab = tf.fabricator(1)
             assert fab.plan().problems and "weapon" in fails(fab.craft) and tf.state == "in_game"
             assert fab.craft(10) and 1 not in tf.items() and 10 not in tf.items()
+            assert tf.apply_kit(50, 51) == 60 and 50 not in tf.items()
             assert tf.sort("class").keys() == steam.server.keys()
             assert tf.state == "online" and steam.presence == [True, False, True, False]
             for presence in ([True], [False, True]):  # loads it again even if we are in the game
@@ -728,6 +799,6 @@ async def test_trade():
 
 
 if __name__ == "__main__":
-    test_recipe(), test_guards(), test_wire(), asyncio.run(test_session()), asyncio.run(test_login()), test_live()
+    test_recipe(), test_guards(), test_kits(), test_wire(), asyncio.run(test_apply_kit()), asyncio.run(test_session()), asyncio.run(test_login()), test_live()
     asyncio.run(test_framing()), asyncio.run(test_lost_connection()), asyncio.run(test_trade())
     print("All checks passed")

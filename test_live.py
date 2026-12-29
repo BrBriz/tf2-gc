@@ -4,6 +4,8 @@
     python test_live.py                                  also smelts, combines and sorts; asks before each change
     python test_live.py --fabricator ID --weapon ID      also fills a fabricator; this cannot be undone
 
+    python test_live.py --kit                            only puts a killstreak kit on a weapon; this cannot be undone
+
 Trading. FILE is the unencrypted .maFile of this account from Steam Desktop Authenticator:
 
     python test_live.py --read-only --mafile FILE        also reads trade offers and confirmations
@@ -27,12 +29,14 @@ from pathlib import Path
 
 import tf2_gc
 from tf2_gc import recipe
-from tf2_gc.cli import SESSION_FILE
+from tf2_gc.cli import SESSION_FILE, load_names, title
+from tf2_gc.kits import KITS
 from tf2_gc.trade import FIRST_ID
 
 LOG_FILE = Path(__file__).with_name("test_live.log")
 REFINED, RECLAIMED = 5002, 5001
 METAL = {5000: "scrap metal", 5001: "reclaimed metal", 5002: "refined metal"}
+KIT_TYPES = {6523: "Specialized", 6526: "Professional"}  # every other kit is basic
 MAX_ARG = 20_000
 secrets = set()  # must not appear in the log
 
@@ -185,6 +189,40 @@ def step_fabricator(tf, fabricator_id, weapon_id):
     check(not {i.id for _, i in plan.chosen} & after.keys(), "some of the items were not used")
 
 
+def step_kit(tf):
+    pairs, reasons, items = [], set(), fresh(tf)
+    for kit in (i for i in items.values() if i.def_index in KITS):
+        for weapon in items.values():
+            try:
+                recipe.check_kit(items, kit.id, weapon.id)
+            except recipe.RecipeError as error:
+                if "the kit is for" not in str(error):
+                    reasons.add(str(error))
+                continue
+            pairs.append((kit, weapon))
+    for reason in sorted(reasons):
+        log.info("  not offered: %s", reason)
+    check(pairs, "no tradable kit with a plain Unique weapon that it fits")
+    names = tf.run(load_names)
+    show_kit = lambda kit: f"{title(kit, names)} ({KIT_TYPES.get(kit.def_index, 'basic')}) [{kit.id}] #{kit.def_index}"
+    show_weapon = lambda weapon: f"{title(weapon, names)} [{weapon.id}] #{weapon.def_index}"
+    for number, (kit, weapon) in enumerate(pairs, 1):
+        log.info("  %d: %s -> %s", number, show_kit(kit), show_weapon(weapon))
+    choice = input("Number of the pair to use: ").strip()
+    check(choice in map(str, range(1, len(pairs) + 1)), "no such number")
+    kit, weapon = pairs[int(choice) - 1]
+    if not ask(f"Permanently use up {show_kit(kit)} on {show_weapon(weapon)}?"):
+        return
+    made = tf.apply_kit(kit.id, weapon.id)
+    changed(items, after := fresh(tf))
+    log.info("  weapon ID: %d -> %d", weapon.id, made)
+    check(kit.id not in after, "the kit is still in the backpack")
+    check(made in after and after[made].def_index == weapon.def_index, "the weapon is not in the backpack")
+    tier = recipe.attrs(after[made]).get(recipe.KILLSTREAK_TIER)
+    check(tier, "the weapon has no killstreak")
+    log.info("  killstreak tier attribute: %s, tradable: %s", tier.value_bytes.hex() or tier.value, recipe.tradable(after[made]))
+
+
 def show(offer):
     for side in ("give", "receive"):
         log.info("  %s: %s", side, [(i.id, i.name) for i in getattr(offer, side)])
@@ -271,6 +309,7 @@ def main():
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--fabricator", type=int, metavar="ID")
     parser.add_argument("--weapon", type=int, metavar="ID")
+    parser.add_argument("--kit", action="store_true")
     parser.add_argument("--mafile", type=Path, metavar="FILE")
     parser.add_argument("--trade-item", type=int, metavar="ID", nargs="?", const=0)
     parser.add_argument("--accept", type=int, metavar="OFFER_ID", nargs="?", const=0)
@@ -279,6 +318,8 @@ def main():
     trading = giving or accepting
     if trading and (args.read_only or args.fabricator or giving and accepting):
         parser.error("--trade-item and --accept are separate runs, without --read-only and --fabricator")
+    if args.kit and (args.read_only or args.fabricator or trading):
+        parser.error("--kit is a separate run")
     if giving and not args.mafile:
         parser.error("--trade-item needs --mafile to confirm the offer")
     guard = {}
@@ -310,6 +351,8 @@ def main():
                  ("reading trades", lambda tf: step_trade_read(tf, bool(guard)), None)]
         steps.append(("trade offer", lambda tf: step_trade_item(tf, args.trade_item), None) if giving
                      else ("accept", lambda tf: step_accept(tf, args.accept), None))
+    elif args.kit:
+        steps = [("login and states", step_states, None), ("killstreak kit", step_kit, None)]
     elif not args.read_only:
         steps += [("smelt", step_smelt, "Smelt 1 refined into 3 reclaimed?"),
                   ("combine", step_combine, "Combine 3 reclaimed into 1 refined?"),

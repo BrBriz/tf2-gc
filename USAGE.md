@@ -4,10 +4,11 @@ How to use `tf2-gc` from Python and from the command line. For installation, see
 
 > **Crafting and trading cannot be undone.** Start with items you can afford to lose.
 >
-> Checked on live Steam: smelting, combining, sorting, finishing a Specialized Killstreak Fabricator, sending and confirming
+> Checked on live Steam: smelting, combining, sorting, finishing a Specialized Killstreak Fabricator, putting a
+> basic or Specialized Killstreak Kit on a weapon, sending and confirming
 > a trade offer, and accepting one that gives you items. Only tested against a fake Steam and Game Coordinator (GC): partly
 > filled fabricators (`partial=True`), Professional Killstreak Fabricators, canceling offers, accepting offers that take
-> items from you, and trading while TF2 is running on the same account.
+> items from you, putting a Professional Killstreak Kit on a weapon, and trading while TF2 is running on the same account.
 
 - [Staying logged in](#staying-logged-in)
 - [How it works](#how-it-works)
@@ -17,6 +18,7 @@ How to use `tf2-gc` from Python and from the command line. For installation, see
 - [Smelting metal](#smelting-metal)
 - [Sorting](#sorting)
 - [Killstreak fabricators](#killstreak-fabricators)
+- [Killstreak kits](#killstreak-kits)
 - [Trading](#trading)
 - [Item protection](#item-protection)
 - [Errors](#errors)
@@ -77,6 +79,7 @@ If you are playing TF2 on the same account, these calls raise `RecipeError` inst
 | `tf.sort(by)` | returns the sorted backpack, see [Sorting](#sorting) | `dict[int, Item]` | `{11000000001: Item(id=11000000001, def_index=5000, quality=6, ...), ...}` |
 | `tf.fabricator(id).plan(weapon_id)` | what would be used up: `chosen` and `problems`; changes nothing | `Plan` | `Plan(chosen=[(2000, Item(...)), (2001, Item(...))], problems=[])` |
 | `tf.fabricator(id).craft(weapon_id)` | fills the fabricator; `True` if the recipe is finished | `bool` | `True` |
+| `tf.apply_kit(kit_id, weapon_id)` | puts a kit on a weapon and returns the weapon's ID, see [Killstreak kits](#killstreak-kits) | `int` | `11000000032` |
 | `tf.trade` | sends and accepts trade offers, see [Trading](#trading) | `Trade` | see [Trading](#trading) |
 | `tf.run(job)` | runs your own `async def job(client)` as one operation | whatever `job` returns | `1223` for a `job` that returns `len(client.items)` |
 | `tf.leave_game()` | leaves TF2 right away; the next call enters it again if needed | `None` | `None` |
@@ -280,6 +283,25 @@ async def fill_fabricator(client):
 
 The `tf2-gc plan` and `tf2-gc craft` commands do all of this for you.
 
+## Killstreak kits
+
+This puts a Killstreak, Specialized or Professional Killstreak Kit on a weapon from your backpack:
+
+```python
+def add_killstreak(tf, kit_id, weapon_id):
+    return tf.apply_kit(kit_id, weapon_id)      # the kit is used up
+```
+
+It returns the weapon's ID. The weapon gets a new ID, so use the returned one from then on. In `session()`, call
+`await client.apply_kit(kit_id, weapon_id)`.
+
+A kit is made for one weapon and also fits its variants, such as the Festive one. `apply_kit()` refuses, before anything
+is sent, if the kit is for another weapon, if the weapon already has a killstreak of any tier, or if an item is
+[protected](#item-protection).
+
+The GC sends no clear reply, so the result is read from the backpack. If nothing changes within `timeout=30`
+seconds, you get a `TimeoutError`, even if the GC refused. Look at `tf.items()` before you call `tf.resume()`.
+
 ## Trading
 
 `tf.trade` sends and accepts trade offers of TF2 items. It uses the Steam website, so it never enters or leaves the game.
@@ -379,12 +401,12 @@ In `session()`, the same methods are on `client.trade`, with `await`.
 
 ## Item protection
 
-`craft()` and `build_plan()` refuse some items unless you allow them:
+`craft()`, `build_plan()` and `apply_kit()` refuse some items unless you allow them:
 
 | Items | How to allow them |
 |---|---|
-| Untradable: the result, and a fabricator you put them into, would become untradable as well | `allow_untradable=True` |
-| Potentially valuable: any quality other than Unique, paint, spells, strange parts, custom names, Festivized and so on | `allow_valuable=True` |
+| Untradable: the result, and a fabricator you put them into, would become untradable as well (also a weapon with an untradable kit) | `allow_untradable=True` |
+| Potentially valuable (for `apply_kit()`, only the weapon counts): any quality other than Unique, paint, spells, strange parts, custom names, craft numbers up to 100, Festivized and so on | `allow_valuable=True` |
 | Killstreak weapons in `craft()` (in a fabricator they are the expected ingredient) | `allow_valuable=True` |
 | Items that are in use or not usable in crafting | cannot be allowed |
 

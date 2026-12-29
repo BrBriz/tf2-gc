@@ -113,6 +113,13 @@ class LiveClient:
         """
         return self._change(lambda client: client.craft(ids, recipe, **allow))
 
+    def apply_kit(self, kit_id, weapon_id, **allow) -> int:
+        """Puts a killstreak kit on a weapon, see Client.apply_kit. Returns the weapon's new ID.
+
+        Example return: 11000000032
+        """
+        return self._change(lambda client: client.apply_kit(kit_id, weapon_id, **allow))
+
     def sort(self, by) -> dict[int, Item]:
         """See Client.sort. Leaves TF2 afterwards, so that Steam gets the new layout. Returns the sorted backpack.
 

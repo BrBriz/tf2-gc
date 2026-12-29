@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .kits import BASIC_KITS, KITS, SAME_WEAPON
+
 if TYPE_CHECKING:  # this module works without steam.py
     from steam.ext.tf2.protobufs.base import Item, ItemAttribute
 
@@ -32,11 +34,11 @@ IS_OUTPUT, _, DEF_SET, QUALITY_SET, ATTR_ALL, ATTR_ANY = (1 << i for i in range(
 SEP = "|\x01\x02\x01\x03|\x01\x02\x01\x03|"
 
 CANNOT_TRADE, CANNOT_CRAFT, _, NON_ECONOMY, BOUGHT_AFTER_2012 = (1 << i for i in range(5))
-ALWAYS_TRADABLE, NEVER_CRAFTABLE, KILLSTREAK_TIER = 195, 449, 2025
+ALWAYS_TRADABLE, NEVER_CRAFTABLE, KILLSTREAK_TIER, KIT_TARGET, CRAFT_NUMBER = 195, 449, 2025, 2012, 229
 
 # Traits that can make an item worth more than a regular one.
 VALUABLE = {
-    134: "unusual effect", 142: "paint", 214: "Strange counter", 229: "craft number",
+    134: "unusual effect", 142: "paint", 214: "Strange counter", CRAFT_NUMBER: "low craft number",
     227: "custom decal", 380: "strange part", 382: "strange part", 384: "strange part",
     500: "custom name", 501: "custom description", 834: "war paint", 2013: "killstreaker", 2014: "sheen",
     2027: "Australium", 2053: "Festivized", **{i: "spell" for i in range(1004, 1010)},
@@ -115,6 +117,12 @@ def attr_raw(attr) -> int:
     Example return: 1065353216
     """
     return struct.unpack("<I", attr.value_bytes)[0] if len(attr.value_bytes) == 4 else attr.value
+
+
+def _number(attr) -> int:
+    # Whether it is a float or an integer is only in the game schema; the bit patterns do not overlap here.
+    raw = attr_raw(attr)
+    return raw if raw < 2**24 else int(struct.unpack("<f", struct.pack("<I", raw))[0])
 
 
 def attrs(item) -> dict[int, ItemAttribute]:
@@ -211,7 +219,8 @@ def value_warnings(item) -> list[str]:
 
     Example return: ["Strange quality", "paint"]
     """
-    found = {VALUABLE[a.def_index] for a in item.attribute if a.def_index in VALUABLE}
+    found = {VALUABLE[a.def_index] for a in item.attribute if a.def_index in VALUABLE
+             and (a.def_index != CRAFT_NUMBER or _number(a) <= 100)}  # the game shows only the first 100
     if item.quality != UNIQUE:
         found.add(f"{QUALITIES.get(item.quality, item.quality)} quality")
     return sorted(found)
@@ -249,6 +258,41 @@ def check_inputs(items, ids, allow_untradable=False, allow_valuable=False) -> li
         if not allow_valuable and KILLSTREAK_TIER in attrs(item):
             raise RecipeError(f"{item_id}: may be valuable: killstreak (--allow-valuable)")
     return [items[i] for i in ids]
+
+
+def kit_target(kit) -> int | None:
+    """def_index of the weapon a killstreak kit is made for; None if the GC did not say.
+
+    Example return: 205
+    """
+    if kit.def_index in BASIC_KITS:
+        return BASIC_KITS[kit.def_index]
+    attr = attrs(kit).get(KIT_TARGET)
+    return None if attr is None else _number(attr)
+
+
+def check_kit(items, kit_id, weapon_id, allow_untradable=False, allow_valuable=False) -> tuple[Item, Item]:
+    """The kit and the weapon; RecipeError if the kit does not fit it or one of them must not be used.
+
+    Mirrors CEconTool_KillStreakifier::CanApplyTo.
+
+    Example return: (Item(id=11000000030, def_index=6527, ...), Item(id=11000000031, def_index=205, ...))
+    """
+    kit, weapon = items.get(kit_id), items.get(weapon_id)
+    if kit is None or kit.def_index not in KITS:
+        raise RecipeError(f"{kit_id}: no such killstreak kit in the backpack")
+    if weapon is None:
+        raise RecipeError(f"{weapon_id}: no such item in the backpack")
+    target = kit_target(kit)
+    if weapon.def_index != target and not any({weapon.def_index, target} <= same for same in SAME_WEAPON):
+        raise RecipeError(f"{kit_id}: the kit is for weapon #{target}, not for #{weapon.def_index}")
+    if KILLSTREAK_TIER in attrs(weapon):
+        raise RecipeError(f"{weapon_id}: already has a killstreak, the game does not replace it")
+    # The kit itself is meant to be used up, so its sheen and killstreaker are no reason to refuse.
+    for item, valuable in (kit, True), (weapon, allow_valuable):
+        if reason := blocked(item, allow_untradable, valuable):
+            raise RecipeError(f"{item.id}: {reason}")
+    return kit, weapon
 
 
 def pick_metal(items, metal, count) -> list[Item]:
