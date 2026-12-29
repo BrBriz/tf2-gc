@@ -3,9 +3,15 @@
 The matching rules mirror DefinedItemAttribMatch and IsUsableInCrafting
 from econ_dynamic_recipe.cpp / econ_item_interface.cpp (Valve source-sdk-2013).
 """
+from __future__ import annotations
+
 import struct
 import time
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # this module works without steam.py
+    from steam.ext.tf2.protobufs.base import Item, ItemAttribute
 
 FABRICATORS = {20002: "Specialized Killstreak Kit Fabricator", 20003: "Professional Killstreak Kit Fabricator"}
 PARTS = {
@@ -19,6 +25,7 @@ PARTS = {
     5707: "Battle-Worn Robot Money Furnace",
 }
 METAL = {"reclaimed": (5001, 22), "refined": (5002, 23)}  # name: (def_index, smelting recipe)
+COMBINE = {"reclaimed": (5000, 4), "refined": (5001, 5)}  # name: (def_index of the 3 pieces it takes, recipe)
 SLOTS = range(2000, 2010)  # "recipe component defined item 1..10"
 
 IS_OUTPUT, _, DEF_SET, QUALITY_SET, ATTR_ALL, ATTR_ANY = (1 << i for i in range(6))
@@ -60,18 +67,34 @@ class Component:
     fulfilled: int
 
     @property
-    def is_output(self):
+    def is_output(self) -> bool:
+        """Whether this slot is the result of the recipe rather than an ingredient.
+
+        Example return: False
+        """
         return bool(self.flags & IS_OUTPUT)
 
     @property
-    def missing(self):
+    def missing(self) -> int:
+        """How many more items the slot needs.
+
+        Example return: 3
+        """
         return max(0, self.required - self.fulfilled)
 
     @property
-    def is_part(self):
+    def is_part(self) -> bool:
+        """Whether the slot takes a robot part.
+
+        Example return: True
+        """
         return bool(self.flags & DEF_SET) and self.def_index in PARTS
 
-    def describe(self):
+    def describe(self) -> str:
+        """What the slot takes, in words.
+
+        Example return: "Battle-Worn Robot KB-808"
+        """
         if self.flags & DEF_SET:
             return PARTS.get(self.def_index, f"item #{self.def_index}")
         tier = dict(self.attributes).get(KILLSTREAK_TIER)
@@ -82,20 +105,31 @@ class Component:
 
 @dataclass
 class Plan:
-    chosen: list[tuple[int, object]] = field(default_factory=list)  # (slot, item)
+    chosen: list[tuple[int, Item]] = field(default_factory=list)  # (slot, item)
     problems: list[str] = field(default_factory=list)
 
 
-def attr_raw(attr):
-    """The attribute's 32-bit value: the GC puts it in value_bytes or in value."""
+def attr_raw(attr) -> int:
+    """The attribute's 32-bit value: the GC puts it in value_bytes or in value.
+
+    Example return: 1065353216
+    """
     return struct.unpack("<I", attr.value_bytes)[0] if len(attr.value_bytes) == 4 else attr.value
 
 
-def attrs(item):
+def attrs(item) -> dict[int, ItemAttribute]:
+    """The item's attributes by def_index.
+
+    Example return: {2025: ItemAttribute(def_index=2025, ...)}
+    """
     return {a.def_index: a for a in item.attribute}
 
 
-def parse_components(item, message_cls):
+def parse_components(item, message_cls) -> list[Component]:
+    """The recipe slots of a fabricator, in order. `message_cls`: client.ComponentAttribute.
+
+    Example return: [Component(slot=2000, def_index=0, quality=6, flags=24, ...), ...]
+    """
     result = []
     for a in item.attribute:
         if a.def_index not in SLOTS or not a.value_bytes:
@@ -110,7 +144,7 @@ def parse_components(item, message_cls):
     return sorted(result, key=lambda c: c.slot)
 
 
-def _same_value(raw, text):
+def _same_value(raw, text) -> bool:
     # The type (int or float) is in the game schema; their bit patterns do not overlap here.
     number = float(text)
     options = {struct.unpack("<I", struct.pack("<f", number))[0]}
@@ -119,7 +153,11 @@ def _same_value(raw, text):
     return raw in options
 
 
-def usable_in_crafting(item):
+def usable_in_crafting(item) -> bool:
+    """Whether the GC accepts the item in a craft.
+
+    Example return: True
+    """
     a = attrs(item)
     if item.flags & NON_ECONOMY:
         return False
@@ -134,7 +172,11 @@ def usable_in_crafting(item):
     return not 7 <= item.quality <= 9
 
 
-def tradable(item):
+def tradable(item) -> bool:
+    """Whether the item can be traded right now.
+
+    Example return: True
+    """
     a = attrs(item)
     # 211 tradable after date: applies even to always tradable items, but only until that date
     if item.flags & NON_ECONOMY or 211 in a and attr_raw(a[211]) >= time.time():
@@ -146,7 +188,11 @@ def tradable(item):
                 or item.origin in UNTRADABLE_ORIGINS or item.def_index in UNTRADABLE_DEFS)
 
 
-def matches(comp, item):
+def matches(comp, item) -> bool:
+    """Whether the item fits an open slot.
+
+    Example return: True
+    """
     if comp.is_output or not comp.missing or not usable_in_crafting(item):
         return False
     if comp.flags & DEF_SET and comp.def_index != item.def_index:
@@ -160,15 +206,22 @@ def matches(comp, item):
     return True
 
 
-def value_warnings(item):
+def value_warnings(item) -> list[str]:
+    """Why the item may be worth more than a regular one; empty if nothing was found.
+
+    Example return: ["Strange quality", "paint"]
+    """
     found = {VALUABLE[a.def_index] for a in item.attribute if a.def_index in VALUABLE}
     if item.quality != UNIQUE:
         found.add(f"{QUALITIES.get(item.quality, item.quality)} quality")
     return sorted(found)
 
 
-def blocked(item, allow_untradable=False, allow_valuable=False):
-    """Why the item must not be spent without explicit permission, or None."""
+def blocked(item, allow_untradable=False, allow_valuable=False) -> str | None:
+    """Why the item must not be spent without explicit permission, or None.
+
+    Example return: "may be valuable: paint (--allow-valuable)"
+    """
     if item.in_use:
         return "currently in use"
     if not allow_untradable and not tradable(item):
@@ -177,8 +230,11 @@ def blocked(item, allow_untradable=False, allow_valuable=False):
         return f"may be valuable: {', '.join(w)} (--allow-valuable)"
 
 
-def check_inputs(items, ids, allow_untradable=False, allow_valuable=False):
-    """Items for a regular craft; RecipeError if any of them must not be spent."""
+def check_inputs(items, ids, allow_untradable=False, allow_valuable=False) -> list[Item]:
+    """Items for a regular craft; RecipeError if any of them must not be spent.
+
+    Example return: [Item(id=11000000001, def_index=5000, quality=6, ...), ...]
+    """
     if not ids or len(set(ids)) != len(ids):
         raise RecipeError("the item list is empty or contains duplicates")
     for item_id in ids:
@@ -195,20 +251,41 @@ def check_inputs(items, ids, allow_untradable=False, allow_valuable=False):
     return [items[i] for i in ids]
 
 
-def pick_metal(items, metal, count):
+def pick_metal(items, metal, count) -> list[Item]:
+    """`count` tradable pieces of `metal` to smelt.
+
+    Example return: [Item(id=11000000001, def_index=5002, quality=6, ...), ...]
+    """
     if metal not in METAL:
         raise RecipeError(f"only these can be smelted: {', '.join(METAL)}")
+    return _pick(items, METAL[metal][0], count)
+
+
+def pick_for_combine(items, metal, count) -> list[list[Item]]:
+    """Groups of 3 pieces, one group for each `metal` to make.
+
+    Example return: [[Item(...), Item(...), Item(...)], ...]
+    """
+    if metal not in COMBINE:
+        raise RecipeError(f"only these can be combined: {', '.join(COMBINE)}")
+    found = _pick(items, COMBINE[metal][0], count, 3)
+    return [found[i:i + 3] for i in range(0, len(found), 3)]
+
+
+def _pick(items, def_index, count, each=1) -> list[Item]:
     if count < 1:
         raise RecipeError("count must be greater than zero")
-    found = [i for i in items.values()
-             if i.def_index == METAL[metal][0] and usable_in_crafting(i) and not blocked(i)]
-    if len(found) < count:
-        raise RecipeError(f"{metal}: need {count}, usable: {len(found)}")
-    return found[:count]
+    found = [i for i in items.values() if i.def_index == def_index and usable_in_crafting(i) and not blocked(i)]
+    if len(found) < count * each:
+        raise RecipeError(f"metal #{def_index}: need {count * each}, usable: {len(found)}")
+    return found[:count * each]
 
 
-def build_plan(fab, components, items, use=(), allow_untradable=False, allow_valuable=False):
-    """Robot parts are picked automatically, everything else (the weapon) only from `use`."""
+def build_plan(fab, components, items, use=(), allow_untradable=False, allow_valuable=False) -> Plan:
+    """Robot parts are picked automatically, everything else (the weapon) only from `use`.
+
+    Example return: Plan(chosen=[(2000, Item(...)), (2001, Item(...))], problems=[])
+    """
     plan, taken = Plan(), {fab.id}
     if fab.in_use or not components:
         plan.problems.append("the fabricator is in use or has no recipe")

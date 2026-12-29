@@ -1,11 +1,11 @@
 # tf2-gc
 
-A Python library for the Team Fortress 2 Game Coordinator: crafting, metal smelting, backpack sorting
-and killstreak fabricators, without launching the game.
+A Python library for the Team Fortress 2 Game Coordinator: crafting, metal smelting, backpack sorting,
+killstreak fabricators and trade offers, without launching the game.
 
 This project is unofficial and not affiliated with Valve.
 
-> **Warning.** Crafting cannot be undone. The Steam Subscriber Agreement (4.C) prohibits scripts and bots,
+> **Warning.** Crafting and trading cannot be undone. The Steam Subscriber Agreement (4.C) prohibits scripts and bots,
 > so your account may be restricted.
 
 ## Installation
@@ -36,6 +36,17 @@ async def job(client):
 asyncio.run(tf2_gc.session(job, "username", "password", session_file="steam.token"))
 ```
 
+To stay logged in, use `tf2_gc.login()`. It keeps the connection in a background thread and enters TF2 only when needed.
+Its methods are ordinary functions that you can call from any thread:
+
+```python
+tf = tf2_gc.login(session_file="steam.token")
+tf.metal.combine("refined", count=3)            # 9 reclaimed -> 3 refined
+tf.fabricator(fabricator_id).craft(weapon_id)
+tf.trade.send(partner_id, give=[item_id], token=trade_url_token)   # needs identity_secret, see USAGE.md
+tf.close()
+```
+
 From another library, one line is enough. The result of `job` is returned to you:
 
 ```python
@@ -50,6 +61,7 @@ new_ids = await tf2_gc.session(lambda c: c.smelt("refined", 2), session_file="st
 | `session_file` | session file: created after login, no password needed from then on |
 | `refresh_token` | an existing Steam client token, if your program stores the session itself |
 | `shared_secret` | Steam Guard codes are generated automatically |
+| `identity_secret` | confirms trades |
 | `guard_code` | async function that returns a Steam Guard code; without it, the code is read from the console |
 
 `session_file` gives full access to the account: never share it or add it to git. To log out, delete the file.
@@ -78,6 +90,11 @@ The commands keep their session in `~/.tf2-gc.token`.
     tf2-gc craft-items ID ID --recipe 3
     tf2-gc smelt refined 2
     tf2-gc sort class
+
+## Tests
+
+`python test_offline.py` runs against a fake Steam. `python test_live.py --read-only` checks a real account without changing
+anything; `--help` lists the runs that do change it.
 
 ## License
 

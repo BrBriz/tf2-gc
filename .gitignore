@@ -2,8 +2,10 @@ __pycache__/
 .venv/
 .env
 *.token
+*.maFile
 dist/
 *.egg-info/
 .idea/
 build/
 CLAUDE.md
+*.log

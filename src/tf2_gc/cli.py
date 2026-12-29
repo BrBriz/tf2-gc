@@ -7,14 +7,18 @@
     tf2-gc smelt refined 2
     tf2-gc sort class
 """
+from __future__ import annotations
+
 import argparse
 import asyncio
 import getpass
 import os
 import sys
+from collections.abc import Awaitable
 from pathlib import Path
 
 import steam
+from steam.ext.tf2.protobufs.base import Item
 
 from . import recipe
 from .client import RESPONSES, SORTS, ComponentAttribute, LoginRequired, session
@@ -22,14 +26,14 @@ from .client import RESPONSES, SORTS, ComponentAttribute, LoginRequired, session
 SESSION_FILE = Path.home() / ".tf2-gc.token"
 
 
-def find_fab(client, fab_id):
+def find_fab(client, fab_id) -> Item:
     fab = client.items.get(fab_id)
     if fab is None or fab.def_index not in recipe.FABRICATORS:
         raise recipe.RecipeError(f"fabricator {fab_id} is not in the backpack (see `list`)")
     return fab
 
 
-async def load_names(client):
+async def load_names(client) -> dict[int, str]:
     """Names are for display only. If Steam does not return the web inventory, we fall back to numbers."""
     try:
         inventory = await asyncio.wait_for(client.user.inventory(steam.TF2), 60)
@@ -39,12 +43,12 @@ async def load_names(client):
         return {}
 
 
-def title(item, names):
+def title(item, names) -> str:
     default = recipe.FABRICATORS.get(item.def_index) or recipe.PARTS.get(item.def_index) or f"item #{item.def_index}"
     return names.get(item.id, default)
 
 
-def show_fab(client, fab, names):
+def show_fab(client, fab, names) -> list[recipe.Component]:
     print(f"\n[{fab.id}] {title(fab, names)}")
     components = recipe.parse_components(fab, ComponentAttribute)
     for c in components:
@@ -59,7 +63,7 @@ def show_fab(client, fab, names):
     return components
 
 
-async def craft(client, fab, chosen):
+async def craft(client, fab, chosen) -> None:
     reply = await client.fulfill(fab.id, chosen)
     if reply.code:
         raise recipe.RecipeError(f"the GC refused: {RESPONSES.get(reply.code, reply.code)}")
@@ -70,7 +74,7 @@ async def craft(client, fab, chosen):
     await asyncio.sleep(3)  # let the GC send the remaining backpack changes
 
 
-async def confirm(question):
+async def confirm(question) -> bool:
     answer = await asyncio.to_thread(input, f'\n{question} Type "yes": ')
     if answer.strip().lower() == "yes":
         return True
@@ -78,7 +82,7 @@ async def confirm(question):
     return False
 
 
-async def work(client, args):
+async def work(client, args) -> None:
     print(f"Logged in to Steam. Items in backpack: {len(client.items)}")
 
     if args.command == "sort":
@@ -130,8 +134,8 @@ async def work(client, args):
     await craft(client, fab, plan.chosen)
 
 
-async def run(args):
-    def job(client):
+async def run(args) -> None:
+    def job(client) -> Awaitable[None]:
         return work(client, args)
 
     if token := os.environ.get("STEAM_REFRESH_TOKEN"):
@@ -145,12 +149,12 @@ async def run(args):
     await session(job, *creds, session_file=SESSION_FILE)
 
 
-def add_allow_flags(parser):
+def add_allow_flags(parser) -> None:
     parser.add_argument("--allow-untradable", action="store_true")
     parser.add_argument("--allow-valuable", action="store_true")
 
 
-def main():
+def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="show fabricators and matching items")
