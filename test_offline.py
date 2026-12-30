@@ -766,6 +766,14 @@ async def test_trade():
         await run(trade.accept(77), gift, None, error=TimeoutError)
         await run(trade.cancel(77), one(), {"tradeofferid": "77"})
         await run(trade.cancel(77), one(2, False), error=r.RecipeError)
+        await run(trade.decline(77), gift, {"tradeofferid": "77"})
+        assert [h.page for h in fake.hits if h.method == "POST"] == ["/tradeoffer/77/decline"]
+        for reply in one(), one(9), one(3, False), one(7, False):  # ours, or no longer active
+            await run(trade.decline(77), reply, error=r.RecipeError)
+            assert not [h for h in fake.hits if h.method == "POST"]
+        for reply, error in (({"strError": "No (11)"}, r.RecipeError), ({}, TimeoutError), (None, TimeoutError)):
+            await run(trade.decline(77), gift, reply, error=error)
+            assert len([h for h in fake.hits if h.method == "POST"]) == 1
 
         # after the trade
         done = one(3, False, receive=[2], tradeid="9")

@@ -321,6 +321,10 @@ class Trade:
         """Cancels an offer we sent."""
         return self._run(lambda trade: trade.cancel(offer_id))
 
+    def decline(self, offer_id) -> None:
+        """Declines an offer we received."""
+        return self._run(lambda trade: trade.decline(offer_id))
+
     def confirm(self, offer_id) -> None:
         """Tries the confirmation again after a TradeError."""
         return self._run(lambda trade: trade.confirm(offer_id))

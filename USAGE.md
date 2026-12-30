@@ -6,7 +6,7 @@ How to use `tf2-gc` from Python and from the command line. For installation, see
 >
 > Checked on live Steam: smelting, combining, sorting, finishing a Specialized Killstreak Fabricator, putting a
 > basic or Specialized Killstreak Kit on a weapon, sending and confirming
-> a trade offer, and accepting one that gives you items. Only tested against a fake Steam and Game Coordinator (GC): partly
+> a trade offer, accepting one that gives you items, and declining one. Only tested against a fake Steam and Game Coordinator (GC): partly
 > filled fabricators (`partial=True`), Professional Killstreak Fabricators, canceling offers, accepting offers that take
 > items from you, putting a Professional Killstreak Kit on a weapon, and trading while TF2 is running on the same account.
 
@@ -323,6 +323,7 @@ def pay(tf, partner_id, token, item_id):
 | `tf.trade.accept(offer_id, give)` | accepts an offer you received, and confirms it if needed | `None` | `None` |
 | `tf.trade.confirm(offer_id)` | tries the confirmation again after a `TradeError` | `None` | `None` |
 | `tf.trade.cancel(offer_id)` | cancels an offer you sent | `None` | `None` |
+| `tf.trade.decline(offer_id)` | declines an active offer you received | `None` | `None` |
 | `tf.trade.received(offer_id)` | the items from a completed trade: `id` is the partner's old ID, `new_id` is yours | `list[TradeItem]` | `[TradeItem(id=11000000005, name="Scrap Metal", app_id=440, context_id=2, new_id=11000000009)]` |
 | `tf.trade.escrow(partner_id, token)` | days Steam would hold (your items, their items); `RecipeError` if you cannot trade | `tuple[int, int]` | `(0, 15)` |
 

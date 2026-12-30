@@ -11,8 +11,9 @@ Trading. FILE is the unencrypted .maFile of this account from Steam Desktop Auth
     python test_live.py --read-only --mafile FILE        also reads trade offers and confirmations
     python test_live.py --mafile FILE --trade-item       only trading: offers one piece of metal to your other account
     python test_live.py --accept                         only trading: accepts an offer that gives you items for free
+    python test_live.py --decline                        only trading: declines the first active offer you received
 
-After --trade-item you can put the ID of another item, and after --accept the ID of the offer.
+After --trade-item you can put the ID of another item, and after --accept or --decline the ID of the offer.
 
 Log in once with `tf2-gc list` first. The log contains your item list and SteamID, but no tokens, chats or friends.
 """
@@ -304,6 +305,28 @@ def step_accept(tf, offer_id):
     check({i.new_id for i in items if i.app_id == 440} <= fresh(tf).keys(), "the new IDs are not in the backpack")
 
 
+def step_decline(tf, offer_id):
+    if not offer_id:
+        received = [o.id for o in tf.trade.offers().received if o.state == 2]
+        check(received, "no active received offer, send one from the other account first")
+        offer_id = received[0]
+    show(offer := tf.trade.offer(offer_id))
+    if not ask(f"Decline offer {offer_id} from {offer.partner_id}?"):
+        return
+    try:
+        tf.trade.decline(offer_id)
+    finally:  # after an unclear reply, this shows what Steam did
+        log.info("  state: %d -> %d", offer.state, state := tf.trade.offer(offer_id).state)
+    check(state == 7, f"the offer is not declined, state {state}")
+    check(offer_id not in [o.id for o in tf.trade.offers().received], "the offer is still in offers()")
+    try:
+        tf.trade.decline(offer_id)
+    except tf2_gc.RecipeError as error:
+        log.info("  a second decline is refused: %s", error)
+    else:
+        raise AssertionError("a declined offer was declined again")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--read-only", action="store_true")
@@ -313,11 +336,12 @@ def main():
     parser.add_argument("--mafile", type=Path, metavar="FILE")
     parser.add_argument("--trade-item", type=int, metavar="ID", nargs="?", const=0)
     parser.add_argument("--accept", type=int, metavar="OFFER_ID", nargs="?", const=0)
+    parser.add_argument("--decline", type=int, metavar="OFFER_ID", nargs="?", const=0)
     args = parser.parse_args()
-    giving, accepting = args.trade_item is not None, args.accept is not None
-    trading = giving or accepting
-    if trading and (args.read_only or args.fabricator or giving and accepting):
-        parser.error("--trade-item and --accept are separate runs, without --read-only and --fabricator")
+    giving, accepting, declining = (value is not None for value in (args.trade_item, args.accept, args.decline))
+    trading = giving or accepting or declining
+    if trading and (args.read_only or args.fabricator or giving + accepting + declining > 1):
+        parser.error("--trade-item, --accept and --decline are separate runs, without --read-only and --fabricator")
     if args.kit and (args.read_only or args.fabricator or trading):
         parser.error("--kit is a separate run")
     if giving and not args.mafile:
@@ -350,6 +374,7 @@ def main():
         steps = [("login and states", step_states, None),
                  ("reading trades", lambda tf: step_trade_read(tf, bool(guard)), None)]
         steps.append(("trade offer", lambda tf: step_trade_item(tf, args.trade_item), None) if giving
+                     else ("decline", lambda tf: step_decline(tf, args.decline), None) if declining
                      else ("accept", lambda tf: step_accept(tf, args.accept), None))
     elif args.kit:
         steps = [("login and states", step_states, None), ("killstreak kit", step_kit, None)]

@@ -211,6 +211,15 @@ class Trades:
             raise RecipeError(f"offer {offer_id} cannot be canceled: it is not ours or no longer active")
         await self._post(f"/tradeoffer/{offer.id}/cancel", f"/tradeoffer/{offer.id}/")
 
+    async def decline(self, offer_id) -> None:
+        """Declines an offer we received. Sends the request EXACTLY once."""
+        offer = await self.offer(offer_id)
+        if offer.is_our_offer or offer.state != ACTIVE:
+            raise RecipeError(f"offer {offer_id} cannot be declined: it is ours or no longer active")
+        body = await self._post(f"/tradeoffer/{offer.id}/decline", f"/tradeoffer/{offer.id}/")
+        if str(body.get("tradeofferid")) != str(offer.id):
+            raise TimeoutError(f"Steam did not say whether offer {offer.id} was declined: check offers()")
+
     async def confirm(self, offer_id) -> None:
         """Confirms the offer the way the mobile app does. Does nothing if it does not need that (any more)."""
         offer_id = int(offer_id)
